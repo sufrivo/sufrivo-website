@@ -1,0 +1,38 @@
+# Enable repository auto-merge and enforce the CI status check on main.
+# This workflow never bypasses branch rules or merges failed/draft PRs.
+name: Auto-merge pull requests
+
+on:
+  workflow_run:
+    workflows:
+      - "Website quality checks"
+    types:
+      - completed
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable automatic merge for validated PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/pull_requests" --paginate --jq '.[].number' |
+          while read -r pr; do
+            [[ -n "$pr" ]] || continue
+            info="$(gh api "repos/$REPOSITORY/pulls/$pr")"
+            [[ "$(jq -r '.state' <<< "$info")" == open ]] || continue
+            [[ "$(jq -r '.draft' <<< "$info")" == false ]] || continue
+            [[ "$(jq -r '.base.ref' <<< "$info")" == main ]] || continue
+            [[ "$(jq -r '.head.sha' <<< "$info")" == "$RUN_HEAD_SHA" ]] || continue
+            gh pr merge "$pr" --repo "$REPOSITORY" --squash --auto
+          done
